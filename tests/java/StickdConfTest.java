@@ -25,7 +25,8 @@ public class StickdConfTest {
         c.onLeave = true; c.intervalMin = 30; c.stayAwakeMedia = true;
         c.whitelist.add("a.b"); c.whitelist.add("c.d"); c.blacklist.add("e.f");
         String s = c.serialize();
-        T.eq("autokill.on_leave=1\nautokill.interval_min=30\nautokill.whitelist=a.b,c.d\nautokill.blacklist=e.f\nstayawake.media=1\ntrim.on_sleep=0\ntrim.interval_min=0\nupdate.auto=0\n", s, "text");
+        T.eq("autokill.on_leave=1\nautokill.interval_min=30\nautokill.whitelist=a.b,c.d\nautokill.blacklist=e.f\nstayawake.media=1\ntrim.on_sleep=0\ntrim.interval_min=0\nupdate.auto=0\n"
+            + "mqtt.host=\nmqtt.port=1883\nmqtt.user=\nmqtt.pass=\nmqtt.tls=0\n", s, "text");
         StickdConf r = StickdConf.parse(s);
         T.yes(r.onLeave && r.stayAwakeMedia && r.intervalMin == 30, "flags");
         T.eq(c.whitelist, r.whitelist, "wl");
@@ -50,8 +51,8 @@ public class StickdConfTest {
         T.yes(c.whitelist.contains("e.f") && !c.blacklist.contains("e.f"), "blacklist -> whitelist moves it");
         c.addTo("whitelist", "e.f");
         T.eq(2, c.whitelist.size(), "idempotent");
-        T.eq("autokill.on_leave=0\nautokill.interval_min=0\nautokill.whitelist=c.d,e.f\nautokill.blacklist=a.b\nstayawake.media=0\ntrim.on_sleep=0\ntrim.interval_min=0\nupdate.auto=0\n",
-            c.serialize(), "serialized");
+        T.eq("autokill.on_leave=0\nautokill.interval_min=0\nautokill.whitelist=c.d,e.f\nautokill.blacklist=a.b\nstayawake.media=0\ntrim.on_sleep=0\ntrim.interval_min=0\nupdate.auto=0\n"
+            + "mqtt.host=\nmqtt.port=1883\nmqtt.user=\nmqtt.pass=\nmqtt.tls=0\n", c.serialize(), "serialized");
     }
 
     public void testRemoveFrom() {
@@ -65,7 +66,8 @@ public class StickdConfTest {
     }
 
     public void testUnknownListOrBadPkgIsNoop() {
-        String text = "autokill.on_leave=1\nautokill.interval_min=5\nautokill.whitelist=a.b\nautokill.blacklist=e.f\nstayawake.media=0\ntrim.on_sleep=0\ntrim.interval_min=0\nupdate.auto=0\n";
+        String text = "autokill.on_leave=1\nautokill.interval_min=5\nautokill.whitelist=a.b\nautokill.blacklist=e.f\nstayawake.media=0\ntrim.on_sleep=0\ntrim.interval_min=0\nupdate.auto=0\n"
+            + "mqtt.host=\nmqtt.port=1883\nmqtt.user=\nmqtt.pass=\nmqtt.tls=0\n";
         T.eq(text, StickdConf.parse(text).addTo("greylist", "x.y").serialize(), "unknown list add");
         T.eq(text, StickdConf.parse(text).removeFrom("greylist", "a.b").serialize(), "unknown list remove");
         T.eq(text, StickdConf.parse(text).addTo(null, "x.y").serialize(), "null list");
@@ -79,5 +81,34 @@ public class StickdConfTest {
         T.eq(15, c.trimIntervalMin, "interval");
         T.yes(c.serialize().contains("trim.on_sleep=1\ntrim.interval_min=15\n"), c.serialize());
         T.yes(StickdConf.DEFAULT_TEXT.contains("trim.on_sleep=0\ntrim.interval_min=0\nupdate.auto=0\n"), "defaults off");
+    }
+
+    public void testMqttKeys() {
+        StickdConf c = StickdConf.parse("mqtt.host=192.168.1.10\nmqtt.port=8883\nmqtt.user=bob\nmqtt.pass=s3cret=\nmqtt.tls=1\n");
+        T.eq("192.168.1.10", c.mqttHost, "host");
+        T.eq(8883, c.mqttPort, "port");
+        T.eq("bob", c.mqttUser, "user");
+        T.eq("s3cret=", c.mqttPass, "password keeps everything after the first =");
+        T.yes(c.mqttTls, "tls");
+        String s = c.serialize();
+        T.yes(s.contains("mqtt.host=192.168.1.10\nmqtt.port=8883\nmqtt.user=bob\nmqtt.pass=s3cret=\nmqtt.tls=1\n"), s);
+        StickdConf r = StickdConf.parse(s);
+        T.eq(s, r.serialize(), "round trip");
+        StickdConf def = StickdConf.parse(null);
+        T.eq("", def.mqttHost, "empty host by default");
+        T.eq(1883, def.mqttPort, "port 1883 by default");
+        T.yes(!def.mqttTls, "tls off by default");
+        T.eq("", StickdConf.parse("mqtt.host=h\n").mqttUser, "user empty by default");
+        T.eq(1883, StickdConf.parse("mqtt.port=abc\n").mqttPort, "bad port falls back to 1883");
+        T.eq(1883, StickdConf.parse("mqtt.port=70000\n").mqttPort, "out of range port falls back to 1883");
+        T.eq(8883, StickdConf.parse("mqtt.port=8883\n").mqttPort, "another port kept");
+        StickdConf nl = new StickdConf();
+        nl.mqttHost = "a\nmqtt.tls=1";
+        nl.mqttPass = "p\r\nq";
+        String ns = nl.serialize();
+        T.yes(ns.contains("mqtt.host=amqtt.tls=1\n"), "newlines removed from a value: " + ns);
+        T.yes(ns.contains("mqtt.pass=pq\n"), "newlines removed from the password");
+        T.eq(nl.mqttHost.replace("\n", ""), StickdConf.parse(ns).mqttHost, "host survives the round trip unchanged");
+        T.yes(!StickdConf.parse(ns).mqttTls, "a newline in the host cannot set another key");
     }
 }

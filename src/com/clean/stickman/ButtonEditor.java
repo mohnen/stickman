@@ -13,10 +13,12 @@ import android.widget.TextView;
 import com.clean.stickman.core.Actions;
 import com.clean.stickman.core.Catalog;
 import com.clean.stickman.core.Keys;
+import com.clean.stickman.core.Mqtt;
 import com.clean.stickman.core.RemapModel;
 import com.clean.stickman.core.RemoteLayout;
 import com.clean.stickman.core.RemotePresets;
 import com.clean.stickman.core.Rule;
+import com.clean.stickman.core.StickdConf;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -425,11 +427,12 @@ public class ButtonEditor {
             .cancel("Cancel").show();
     }
 
-    /** Built from core/Actions: every argument-free, non-internal id with its one-line hint, plus the open_screen submenu. */
+    /** Built from core/Actions: every argument-free, non-internal id with its one-line hint, plus the open_screen and MQTT submenus. */
     void chooseStickman(final Rule.Layer l) {
         final List<String> labels = new ArrayList<>(), acts = new ArrayList<>();
         for (String id : Actions.menu()) { labels.add(Actions.menuLabel(id, false)); acts.add("act " + id); }
         labels.add(Actions.menuLabel(Actions.OPEN_SCREEN, true)); acts.add("@screen");
+        labels.add(Actions.menuLabel(Actions.MQTT, true)); acts.add("@mqtt");
         try {
             a.getPackageManager().getPackageInfo(Store.WOLF_PKG, 0);
             labels.add("Go to Wolf home  ·  opens the Wolf launcher"); acts.add("start " + Store.WOLF);
@@ -441,10 +444,63 @@ public class ButtonEditor {
                 for (int i = 0; i < n.length; i++) n[i] = Catalog.SHORTCUTS[i][0];
                 new ThemedDialog(a).title("Open which screen?").items(n, w2 ->
                     set(l, "act " + Actions.OPEN_SCREEN + " " + Catalog.SHORTCUTS[w2][1])).cancel("Cancel").show();
+            } else if (act.equals("@mqtt")) {
+                chooseMqtt(l);
             } else {
                 set(l, act);
             }
         }).cancel("Cancel").show();
+    }
+
+    static String layerWords(Rule.Layer l) {
+        switch (l) {
+            case DOUBLE: return "double pressed";
+            case HOLD: return "held";
+            default: return "pressed";
+        }
+    }
+
+    /** "Send MQTT message…": the topic and message for this gesture, saved as "act mqtt <topic> <payload>". */
+    void chooseMqtt(final Rule.Layer l) {
+        StickdConf conf = StickdConf.parse(Store.stickdText(a));
+        boolean brokerSet = conf.mqttHost != null && !conf.mqttHost.isEmpty();
+        final android.widget.EditText topic = Theme.edit(a);
+        topic.setHint("stickman/play_pause");
+        topic.setText(Mqtt.defaultTopic(btn.name));
+        topic.setSelection(topic.getText().length());
+        final android.widget.EditText msg = Theme.edit(a);
+        msg.setHint("tap");
+        msg.setText(Mqtt.defaultPayload(l.id()));
+        LinearLayout box = Theme.column(a);
+        TextView tl = Theme.text(a, "Topic", 14, Theme.MUTED);
+        tl.setPadding(0, Theme.dp(a, 6), 0, 0);
+        box.addView(tl);
+        box.addView(topic);
+        TextView ml = Theme.text(a, "Message", 14, Theme.MUTED);
+        ml.setPadding(0, Theme.dp(a, 10), 0, 0);
+        box.addView(ml);
+        box.addView(msg);
+        final TextView err = Theme.text(a, "", 13, Theme.ACCENT);
+        err.setVisibility(View.GONE);
+        err.setPadding(0, Theme.dp(a, 6), 0, 0);
+        box.addView(err);
+        TextView info = Theme.text(a, brokerSet
+            ? "Sent to the MQTT broker at " + conf.mqttHost + ":" + conf.mqttPort + " when this button is " + layerWords(l) + "."
+            : "No MQTT broker yet: set one up in Settings → MQTT first.", 13, Theme.MUTED);
+        info.setPadding(0, Theme.dp(a, 8), 0, 0);
+        box.addView(info);
+        final ThemedDialog d = new ThemedDialog(a).title("Send MQTT message").wide().view(box);
+        d.buttonKeep("Save", v -> {
+            String t = topic.getText().toString().trim();
+            String p = msg.getText().toString().trim();
+            String why = Mqtt.invalid(t, p);
+            String act = Mqtt.action(t, p);
+            if (why == null) why = invalid(act);
+            if (why != null) { err.setText(why); err.setVisibility(View.VISIBLE); topic.requestFocus(); return; }
+            set(l, act);
+            d.dismiss();
+        });
+        d.cancel("Cancel").focus(topic).show();
     }
 
     /** reset: All-apps set -> every layer Original; app set -> drop its rules so the All-apps set applies. */

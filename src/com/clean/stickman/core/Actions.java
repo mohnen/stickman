@@ -18,6 +18,10 @@ public final class Actions {
     public static final String PREVIOUS = "previous";
     public static final String KILL_CURRENT = "kill_current";
     public static final String OPEN_SCREEN = "open_screen";
+    /** Publish to an MQTT broker: "mqtt <topic> <payload>" (see core/Mqtt); the button editor builds it. */
+    public static final String MQTT = "mqtt";
+    /** Settings -> MQTT -> "Send test message" (daemon/MqttLink publishes to core/Mqtt.TEST_TOPIC). */
+    public static final String MQTT_TEST = "mqtt_test";
     public static final String DNS_CHECK = "dns_check";
     public static final String RELOAD = "reload";
     public static final String TASKS_START = "tasks_start";
@@ -49,16 +53,17 @@ public final class Actions {
     /** Every action id, in menu order. */
     public static final String[] ALL = {
         BOOST, SLEEP_NOW, SLEEP_TIMER, SLEEP_TIMER_SET, SCREEN_OFF, SCREENSAVER_TOGGLE, SCREENSHOT, MOUSE_TOGGLE,
-        PLAY_PAUSE, NEXT, PREVIOUS, KILL_CURRENT, OPEN_SCREEN, DNS_CHECK, RELOAD,
+        PLAY_PAUSE, NEXT, PREVIOUS, KILL_CURRENT, OPEN_SCREEN, MQTT, DNS_CHECK, RELOAD,
         TASKS_START, TASKS_STOP, END, END_ALL, TRIM
     };
 
     /** Ids whose action line needs an argument. */
-    public static boolean needsArg(String id) { return SLEEP_TIMER_SET.equals(id) || OPEN_SCREEN.equals(id) || END.equals(id); }
+    public static boolean needsArg(String id) { return SLEEP_TIMER_SET.equals(id) || OPEN_SCREEN.equals(id)
+            || MQTT.equals(id) || END.equals(id); }
 
     /** Housekeeping ids the app runs itself; not offered as button actions. */
     public static boolean internal(String id) { return DNS_CHECK.equals(id) || RELOAD.equals(id) || TASKS_START.equals(id)
-            || TASKS_STOP.equals(id) || END_ALL.equals(id); }
+            || TASKS_STOP.equals(id) || END_ALL.equals(id) || MQTT_TEST.equals(id); }
 
     /** Ids a button can be set to directly (no argument, not internal). open_screen is offered via its own submenu. */
     public static java.util.List<String> menu() {
@@ -82,6 +87,8 @@ public final class Actions {
             case PREVIOUS: return "Previous";
             case KILL_CURRENT: return "Close current app";
             case OPEN_SCREEN: return "Open Amazon screen";
+            case MQTT: return "Send MQTT message";
+            case MQTT_TEST: return "Send MQTT test message";
             case DNS_CHECK: return "DNS check";
             case RELOAD: return "Reload settings";
             case TASKS_START: return "Start task sampling";
@@ -111,6 +118,7 @@ public final class Actions {
             case PREVIOUS: return "back to the previous track";
             case KILL_CURRENT: return "force-stops the app in front";
             case OPEN_SCREEN: return "a Fire TV settings" + " screen";
+            case MQTT: return "publishes a message to your MQTT broker";
             case TRIM: return "background apps give back unused memory; nothing closes";
             default: return "";
         }
@@ -138,7 +146,9 @@ public final class Actions {
             case "orig": return "Original";
             case "act": {
                 int s2 = rest.indexOf(' ');
-                return actName(s2 < 0 ? rest : rest.substring(0, s2));
+                String id = s2 < 0 ? rest : rest.substring(0, s2);
+                if (MQTT.equals(id)) return Mqtt.describe(s2 < 0 ? "" : rest.substring(s2 + 1));
+                return actName(id);
             }
             case "sh": return "Shell command";
             default: return a;

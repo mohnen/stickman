@@ -103,6 +103,7 @@ public final class Stickd {
         new TaskSampler(this).install(this);
         new Updater(this).install();
         new AppInstaller(this).install();
+        new MqttLink(this).install();
 
         // The events buffer may hold no resume line yet: seed the foreground from dumpsys.
         String seed = EventParser.dumpsysResumed(Sh.run(DaemonCmds.fgSeed()));

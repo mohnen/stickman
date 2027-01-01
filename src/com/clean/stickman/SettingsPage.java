@@ -9,6 +9,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.clean.stickman.core.Mqtt;
 import com.clean.stickman.core.Originals;
 import com.clean.stickman.core.Ota;
 import com.clean.stickman.core.RemapModel;
@@ -143,6 +144,22 @@ public class SettingsPage extends Page {
         c2.addView(r2);
         l.addView(c2);
 
+        LinearLayout c6 = Theme.card(a);
+        c6.addView(Theme.heading(a, "MQTT"));
+        c6.addView(Theme.text(a, "Publish a message to an MQTT broker (for example Home Assistant) when a button is "
+            + "pressed. Set the broker up here, then give a button the action “Send MQTT message…” in the remote editor.", 14, Theme.MUTED));
+        mqttInfo = Theme.text(a, "", 15, Theme.TEXT);
+        c6.addView(mqttInfo);
+        LinearLayout r6 = Theme.row(a);
+        Button mqttSet = Theme.button(a, "Set up…");
+        mqttSet.setOnClickListener(v -> setupMqtt());
+        r6.addView(mqttSet);
+        Button mqttTest = Theme.button(a, "Send test message");
+        mqttTest.setOnClickListener(v -> testMqtt());
+        r6.addView(mqttTest);
+        c6.addView(r6);
+        l.addView(c6);
+
         LinearLayout c3 = Theme.card(a);
         c3.addView(Theme.heading(a, "Fixes"));
         c3.addView(Theme.text(a, "Fix clock: when the stick's date or time is wrong (apps may refuse to sign in or play). "
@@ -164,6 +181,7 @@ public class SettingsPage extends Page {
         l.addView(c5);
 
         refresh();
+        refreshMqtt(true);
         return Theme.scroll(a, l);
     }
 
@@ -177,6 +195,96 @@ public class SettingsPage extends Page {
         int dbl = m == null ? 250 : m.doubleMs, hold = m == null ? 600 : m.holdMs;
         for (int i = 0; i < DOUBLE_MS.length; i++) doubleBtns[i].setSelected(DOUBLE_MS[i] == dbl);
         for (int i = 0; i < HOLD_MS.length; i++) holdBtns[i].setSelected(HOLD_MS[i] == hold);
+    }
+
+    // ---- MQTT broker (daemon/MqttLink: button actions and "Send test message" publish here) ----
+    TextView mqttInfo;
+    long mqttShownAt = -1;
+
+    void refreshMqtt(boolean force) {
+        if (mqttInfo == null) return;
+        long at = LogTail.statusAt("mqtt");
+        if (!force && at == mqttShownAt) return;
+        mqttShownAt = at;
+        StickdConf c = StickdConf.parse(Store.stickdText(a));
+        mqttInfo.setText(Mqtt.describeStatus(Mqtt.parseStatus(LogTail.status("mqtt")), c.mqttHost, c.mqttPort));
+    }
+
+    TextView mqttLabel(String s) {
+        TextView t = Theme.text(a, s, 14, Theme.MUTED);
+        t.setPadding(0, Theme.dp(a, 10), 0, 0);
+        return t;
+    }
+
+    void setupMqtt() {
+        final StickdConf c = StickdConf.parse(Store.stickdText(a));
+        final android.widget.EditText host = Theme.edit(a);
+        host.setHint("192.168.1.10 or homeassistant.local");
+        host.setText(c.mqttHost);
+        final android.widget.EditText port = Theme.edit(a);
+        port.setHint("1883");
+        port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        port.setText(Integer.toString(c.mqttPort >= 1 ? c.mqttPort : 1883));
+        final android.widget.EditText user = Theme.edit(a);
+        user.setHint("optional");
+        user.setText(c.mqttUser);
+        final android.widget.EditText pass = Theme.edit(a);
+        pass.setHint("optional");
+        pass.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        pass.setText(c.mqttPass);
+        final boolean[] tls = { c.mqttTls };
+        final Button tlsBtn = Theme.button(a, "Secure (TLS): " + (tls[0] ? "On" : "Off"));
+        tlsBtn.setOnClickListener(v -> { tls[0] = !tls[0]; tlsBtn.setText("Secure (TLS): " + (tls[0] ? "On" : "Off")); });
+        LinearLayout box = Theme.column(a);
+        box.addView(mqttLabel("Broker address"));
+        box.addView(host);
+        box.addView(mqttLabel("Port"));
+        box.addView(port);
+        box.addView(mqttLabel("Username"));
+        box.addView(user);
+        box.addView(mqttLabel("Password"));
+        box.addView(pass);
+        box.addView(tlsBtn);
+        final TextView err = Theme.text(a, "", 13, Theme.ACCENT);
+        err.setVisibility(View.GONE);
+        err.setPadding(0, Theme.dp(a, 6), 0, 0);
+        box.addView(err);
+        TextView note = Theme.text(a, "Leave the address empty to turn MQTT off. The broker details are kept in "
+            + "Stickman's settings on the stick.", 13, Theme.MUTED);
+        note.setPadding(0, Theme.dp(a, 8), 0, 0);
+        box.addView(note);
+        final ThemedDialog d = new ThemedDialog(a).title("MQTT broker").wide().view(box);
+        d.buttonKeep("Save", v -> {
+            String h = host.getText().toString().trim();
+            int p;
+            try { p = Integer.parseInt(port.getText().toString().trim()); }
+            catch (NumberFormatException e) { p = -1; }
+            String why = Mqtt.invalidBroker(h, p);
+            if (why != null) { err.setText(why); err.setVisibility(View.VISIBLE); host.requestFocus(); return; }
+            c.mqttHost = h;
+            c.mqttPort = h.isEmpty() ? c.mqttPort : p;
+            c.mqttUser = user.getText().toString().trim();
+            c.mqttPass = pass.getText().toString();
+            c.mqttTls = tls[0];
+            Store.saveStickdText(a, c.serialize());
+            d.dismiss();
+            mqttShownAt = -1;
+            if (Store.enabled(a)) send(Ensure.MARKER, "mqttsave", "Saving…");
+            else {
+                say(h.isEmpty() ? "MQTT turned off." : "Saved. Turn Stickman on to use it.");
+                refreshMqtt(true);
+            }
+        });
+        d.cancel("Cancel").focus(host).show();
+    }
+
+    void testMqtt() {
+        StickdConf c = StickdConf.parse(Store.stickdText(a));
+        if (c.mqttHost == null || c.mqttHost.isEmpty()) { say("Set up a broker first: press “Set up…”."); return; }
+        if (!Store.enabled(a)) { say("Turn Stickman on first: the background daemon sends MQTT messages."); return; }
+        mqttShownAt = -1;
+        send(RemoteCmds.act(Actions.MQTT_TEST, null), "mqtttest",
+            "Sending a test message to " + c.mqttHost + ":" + c.mqttPort + "…");
     }
 
     // ---- updates (GitHub edition) ----
@@ -320,11 +428,12 @@ public class SettingsPage extends Page {
         return -1;
     }
 
-    @Override public void onShow() { if (a != null) { refresh(); refreshUpdates(true); } }
+    @Override public void onShow() { if (a != null) { refresh(); refreshUpdates(true); refreshMqtt(true); } }
 
     @Override public void onTick() {
         if (a == null) return;
         refreshUpdates(false);
+        refreshMqtt(false);
         String s = Bridge.busy ? "Working…" : Bridge.lastResult.isEmpty() ? ResultText.human("")
             : ResultText.human(Bridge.lastResult) + "  ·  " + new SimpleDateFormat("HH:mm", Locale.ROOT).format(new Date(Bridge.lastResultAt));
         if (!s.equals(lastShown)) { lastShown = s; last.setText(s); }
@@ -348,6 +457,8 @@ public class SettingsPage extends Page {
             case "undo-stop": break;   // the "undo" result reports the whole thing
             case "update": break;          // stickd reports through its STATUS update line (shown on the card)
             case "autoupdate": break;
+            case "mqttsave": refreshMqtt(true); say("MQTT broker saved."); break;
+            case "mqtttest": refreshMqtt(true); say("Sending the test message…"); break;   // stickd reports through STATUS mqtt
             case "undo": say("Everything is undone: Stickman is off and the stick is back the way it was."); break;
             default: say(output);
         }
