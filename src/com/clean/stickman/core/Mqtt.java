@@ -21,9 +21,12 @@ import java.util.regex.Pattern;
  * Pure Java and host-tested: no android.*, nothing newer than Android 5.1 (API 22).
  *
  * A button gesture stores {@code act mqtt <topic> <payload>} in remap.conf; remapd spools it to stickd like every
- * other act rule and stickd writes the PUBLISH to its one open connection. Only QoS 0 is sent: a press is written
- * straight to the open socket, so it never waits behind a handshake or an acknowledgement; a press made while the
- * broker is out of reach waits a few seconds in stickd and is dropped after that (an old press is not a command).
+ * other act rule and stickd writes the PUBLISH to its one open connection. Messages are sent with QoS 1
+ * (at-least-once): a press is written straight to the open socket and only counts once the broker answers PUBACK.
+ * That matters on a Fire TV, where the app's bridge cuts the shell user's connections when it runs a command: a
+ * PUBLISH caught by the cut is sent again (marked DUP) after the automatic reconnect while it is still fresh. A
+ * press made while the broker is out of reach waits a few seconds in stickd and is dropped after that (an old press
+ * is not a command).
  */
 public final class Mqtt {
     private Mqtt() {}
@@ -258,11 +261,27 @@ public final class Mqtt {
 
     /** PUBLISH, QoS 0 (no packet id, no acknowledgement); retain sets the retain flag. */
     public static byte[] publish(String topic, String payload, boolean retain) {
+        return publish(topic, payload, retain, 0, 0, false);
+    }
+
+    /**
+     * PUBLISH with QoS 0 or QoS 1. QoS 1 is at-least-once: the variable header carries a 16-bit packet id
+     * (1..65535) and the broker answers PUBACK with the same id; dup marks a retransmission. daemon/MqttLink sends
+     * QoS 1 only.
+     */
+    public static byte[] publish(String topic, String payload, boolean retain, int qos, int packetId, boolean dup) {
+        if (qos != 0 && qos != 1) throw new IllegalArgumentException("qos: " + qos);
+        if (qos == 1 && (packetId < 1 || packetId > 65535)) throw new IllegalArgumentException("packet id: " + packetId);
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         writeUtf8(body, topic);
+        if (qos == 1) {
+            body.write((packetId >>> 8) & 0xff);
+            body.write(packetId & 0xff);
+        }
         byte[] p = (payload == null ? "" : payload).getBytes(StandardCharsets.UTF_8);
         body.write(p, 0, p.length);
-        return packet(0x30 | (retain ? 0x01 : 0x00), body.toByteArray());
+        int header = 0x30 | (dup ? 0x08 : 0) | (qos == 1 ? 0x02 : 0) | (retain ? 0x01 : 0);
+        return packet(header, body.toByteArray());
     }
 
     /** One packet read whole from a stream, however many reads it takes. */
@@ -304,6 +323,11 @@ public final class Mqtt {
         /** CONNACK's return code (0 = accepted), or -1 when this is not a CONNACK. */
         public int connAckCode() {
             return type == CONNACK && body.length >= 2 ? body[1] & 0xff : -1;
+        }
+
+        /** PUBACK's packet id, or -1 when this is not a (complete) PUBACK. */
+        public int packetId() {
+            return type == PUBACK && body.length >= 2 ? ((body[0] & 0xff) << 8) | (body[1] & 0xff) : -1;
         }
     }
 

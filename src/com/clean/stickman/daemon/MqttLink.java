@@ -20,13 +20,19 @@ import javax.net.ssl.SSLSocketFactory;
  * MQTT publisher for button actions (the "Send MQTT message" action in core/Mqtt). A remap rule
  * {@code act mqtt <topic> <payload>} reaches stickd as the spool action "mqtt <topic> <payload>"; this class holds
  * one open connection to the broker (mqtt.* keys in stickd.conf) and writes each press straight to it, so a press
- * is not delayed by a TCP + CONNECT handshake. Only QoS 0 is sent (plain Java, no library: see core/Mqtt).
+ * is not delayed by a TCP + CONNECT handshake. Plain Java, no library: see core/Mqtt.
  *
- * Plain Java (runs under app_process as shell). A message made while the broker is out of reach waits at most
- * Mqtt.TTL_MS for the connection and is then dropped: an old press is not a command. Every conf change (ensure
- * -> reload -> loadConfs) reconnects with the new broker settings; losing the connection (including the Fire TV
- * bridge cutting the shell user's sockets) reconnects with a growing backoff. The broker is pinged while idle and
- * the connection is dropped when a ping is not answered.
+ * Messages are sent with QoS 1: one PUBLISH is in flight until the broker's PUBACK arrives, and only then does the
+ * message count as sent (the test message reports test=sent at that point). That is what makes a press survive the
+ * Fire TV bridge: starting or stopping the VPN cuts the shell user's sockets, so a PUBLISH written just then is
+ * lost even though the write returned; it is put back and sent again (DUP, same packet id) after the automatic
+ * reconnect, while it is still fresh. A message made while the broker is out of reach waits at most Mqtt.TTL_MS
+ * and is then dropped: an old press is not a command.
+ *
+ * Every conf change (ensure -> reload -> loadConfs) reconnects with the new broker settings (a fresh, never PUBACKed
+ * message is retried on the new connection if still fresh). Losing the connection logs state=connecting (the
+ * reconnect is automatic) and retries with a growing backoff; a connection attempt that fails logs state=error.
+ * The broker is pinged while idle and the connection is dropped when a ping is not answered.
  *
  * Reports as "STATUS mqtt state=off|connecting|connected|error broker=host:port [test=sent] [msg=why]" (see
  * core/Mqtt.status / describeStatus: Settings -> MQTT card).
@@ -34,8 +40,10 @@ import javax.net.ssl.SSLSocketFactory;
 final class MqttLink {
     /** Most presses waiting for the broker; the oldest is dropped when it is full. */
     static final int MAX_QUEUE = 32;
-    /** How long a message waits for a connection. Not final: host tests shorten it. */
+    /** How long a message waits for a connection (or for its PUBACK) before it is dropped. Not final: host tests shorten it. */
     static long TTL_MS = 10_000;
+    /** No PUBACK within this long after a PUBLISH: the connection is treated as broken. For tests. */
+    static long ACK_TIMEOUT_MS = 5_000;
     /** The broker is pinged after this long without a write, and dropped when the ping is not answered. For tests. */
     static int KEEPALIVE_SEC = 60;
     static int CONNECT_TIMEOUT_MS = 5_000;
@@ -59,16 +67,36 @@ final class MqttLink {
     private long nextAttempt;
     private int attempts;
     private long lastWrite;
+    /** The PUBLISH waiting for its PUBACK (QoS 1), or null. Worker thread only. */
+    private Inflight inflight;
+    /** Last packet id used; 1..65535, wraps. */
+    private int packetSeq;
 
     private static final class Msg {
         final String topic, payload;
         final boolean test;
         final long at;
+        /** Retransmission after a connection cut: set the PUBLISH DUP flag. */
+        boolean dup;
+        /** QoS 1 packet id of the first attempt (0 = not sent yet); a retransmission keeps it. */
+        int pid;
 
         Msg(String topic, String payload, boolean test, long at) {
             this.topic = topic;
             this.payload = payload;
             this.test = test;
+            this.at = at;
+        }
+    }
+
+    private static final class Inflight {
+        final Msg msg;
+        final int id;
+        final long at;
+
+        Inflight(Msg msg, int id, long at) {
+            this.msg = msg;
+            this.id = id;
             this.at = at;
         }
     }
@@ -108,6 +136,8 @@ final class MqttLink {
         /** Set when PINGREQ went out; cleared by the reader on any inbound packet (PINGRESP). */
         volatile boolean pingPending;
         volatile long pingAt;
+        /** Packet id of the last PUBACK received on this connection (0 = none yet). */
+        volatile int ackedId;
 
         Conn(Socket sock, InputStream in, OutputStream out) {
             this.sock = sock;
@@ -139,7 +169,7 @@ final class MqttLink {
         enqueue(m[0], m[1], false);
     }
 
-    /** Settings -> MQTT -> "Send test message": publishes to core/Mqtt.TEST_TOPIC and reports test=sent. */
+    /** Settings -> MQTT -> "Send test message": publishes to core/Mqtt.TEST_TOPIC and reports test=sent once PUBACKed. */
     void onTest() {
         Cfg c = Cfg.from(d.conf());
         if (!c.on()) { Sh.log(Mqtt.status("error", c.host, c.port, null, "no broker set up")); return; }
@@ -167,12 +197,13 @@ final class MqttLink {
         }
     }
 
-    /** One step: pick up conf changes, connect or retry, ping, publish what is queued, then wait a little. */
+    /** One step: pick up conf changes, connect or retry, ping, send the next message (or check its PUBACK), wait a little. */
     private void tick() throws InterruptedException {
         Cfg want = Cfg.from(d.conf());
         if (!want.on()) {
             if (!"off".equals(state)) {
                 politeClose();
+                inflight = null;   // the broker is no longer wanted: nothing to retry for
                 active = null;
                 log("off", want, null, null);
             }
@@ -180,6 +211,7 @@ final class MqttLink {
             return;
         }
         if (conn != null && (active == null || !active.same(want))) {   // conf changed: reconnect to the new broker
+            requeueInflight();   // an unacknowledged press goes to the new broker if it is still fresh
             politeClose();
             attempts = 0;
             nextAttempt = 0;
@@ -224,23 +256,37 @@ final class MqttLink {
                 return;
             }
         }
+        if (inflight != null) {
+            if (c.ackedId == inflight.id) {
+                if (inflight.msg.test) log("connected", active, "sent", null);
+                inflight = null;
+            } else if (now - inflight.at > ACK_TIMEOUT_MS) {
+                drop(c, "the broker did not answer");
+                return;
+            } else {
+                waitTick();   // one PUBLISH at a time: nothing else goes out until its PUBACK arrives
+                return;
+            }
+        }
         Msg m = poll();
-        while (m != null) {
-            if (System.currentTimeMillis() - m.at > TTL_MS) { m = poll(); continue; }   // stale: dropped
+        while (m != null && System.currentTimeMillis() - m.at > TTL_MS) m = poll();   // stale: dropped
+        if (m != null) {
+            if (m.pid == 0) m.pid = nextPacketId();   // a DUP retransmission keeps its packet id
+            int id = m.pid;
             try {
-                c.out.write(Mqtt.publish(m.topic, m.payload, false));
+                c.ackedId = 0;
+                c.out.write(Mqtt.publish(m.topic, m.payload, false, 1, id, m.dup));
                 c.out.flush();
                 lastWrite = System.currentTimeMillis();
-                if (m.test) log("connected", active, "sent", null);
+                inflight = new Inflight(m, id, lastWrite);
             } catch (IOException e) {
                 if (System.currentTimeMillis() - m.at <= TTL_MS) requeueFront(m);
                 drop(c, "send failed");
                 return;
             }
-            m = poll();
         }
         synchronized (lock) {
-            if (queue.isEmpty() && conn != null) lock.wait(TICK_MS);
+            if (conn != null) lock.wait(TICK_MS);
         }
     }
 
@@ -257,6 +303,21 @@ final class MqttLink {
             if (queue.size() >= MAX_QUEUE) queue.removeLast();
             queue.addFirst(m);
         }
+    }
+
+    /** An unacknowledged message (connection lost, ack timeout, broker changed) goes back to the front, DUP, if fresh. */
+    private void requeueInflight() {
+        Inflight f = inflight;
+        inflight = null;
+        if (f == null) return;
+        if (System.currentTimeMillis() - f.msg.at > TTL_MS) return;
+        f.msg.dup = true;
+        requeueFront(f.msg);
+    }
+
+    private int nextPacketId() {
+        packetSeq = packetSeq >= 65535 ? 1 : packetSeq + 1;
+        return packetSeq;
     }
 
     /** Opens a connection (TCP, optional TLS, CONNECT/CONNACK) and starts its reader thread. */
@@ -306,7 +367,11 @@ final class MqttLink {
             while (!c.dead) {
                 Mqtt.Packet p = Mqtt.Packet.read(c.in);
                 if (p == null) break;   // the broker closed the connection
-                c.pingPending = false;  // anything inbound (PINGRESP) proves the connection is alive
+                c.pingPending = false;  // anything inbound (PINGRESP, PUBACK) proves the connection is alive
+                if (p.type == Mqtt.PUBACK) {
+                    c.ackedId = p.packetId();
+                    synchronized (lock) { lock.notifyAll(); }   // wake the worker: the message is delivered
+                }
             }
         } catch (IOException e) {
             // socket closed or broken
@@ -316,9 +381,11 @@ final class MqttLink {
         }
     }
 
+    /** The connection is gone: put the unacknowledged message back (if fresh) and reconnect after the backoff. */
     private void drop(Conn c, String why) {
+        requeueInflight();
         closeConn();
-        log("error", active, null, why);
+        log("connecting", active, null, why);
         scheduleRetry();
     }
 
