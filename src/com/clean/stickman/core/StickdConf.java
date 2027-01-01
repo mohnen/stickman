@@ -8,7 +8,8 @@ public final class StickdConf {
     /** The stickd.conf the app ships with (everything off). */
     public static final String DEFAULT_TEXT =
         "autokill.on_leave=0\nautokill.interval_min=0\nautokill.whitelist=\nautokill.blacklist=\nstayawake.media=0\n"
-        + "trim.on_sleep=0\ntrim.interval_min=0\nupdate.auto=0\n";
+        + "trim.on_sleep=0\ntrim.interval_min=0\nupdate.auto=0\n"
+        + "mqtt.host=\nmqtt.port=1883\nmqtt.user=\nmqtt.pass=\nmqtt.tls=0\n";
 
     public boolean onLeave;
     public int intervalMin;
@@ -20,6 +21,13 @@ public final class StickdConf {
     public int trimIntervalMin;
     /** GitHub edition: download new releases and install them when the TV goes to sleep. Off until the user agrees. */
     public boolean updateAuto;
+    /** MQTT broker for "Send MQTT message" button actions (daemon/MqttLink). An empty host turns it off. */
+    public String mqttHost = "";
+    public int mqttPort = 1883;
+    public String mqttUser = "";
+    public String mqttPass = "";
+    /** Connect with TLS (port 8883 normally) instead of plain TCP. */
+    public boolean mqttTls;
 
     public static StickdConf parse(String text) {
         StickdConf c = new StickdConf();
@@ -40,6 +48,15 @@ public final class StickdConf {
                 case "trim.on_sleep": c.trimOnSleep = "1".equals(v); break;
                 case "trim.interval_min": c.trimIntervalMin = intOr0(v); break;
                 case "update.auto": c.updateAuto = "1".equals(v); break;
+                case "mqtt.host": c.mqttHost = v; break;
+                case "mqtt.port": {
+                    int p = intOr0(v);
+                    c.mqttPort = p >= 1 && p <= 65535 ? p : 1883;
+                    break;
+                }
+                case "mqtt.user": c.mqttUser = v; break;
+                case "mqtt.pass": c.mqttPass = v; break;
+                case "mqtt.tls": c.mqttTls = "1".equals(v); break;
                 default: break;
             }
         }
@@ -90,7 +107,17 @@ public final class StickdConf {
             + "stayawake.media=" + (stayAwakeMedia ? 1 : 0) + "\n"
             + "trim.on_sleep=" + (trimOnSleep ? 1 : 0) + "\n"
             + "trim.interval_min=" + Math.max(0, trimIntervalMin) + "\n"
-            + "update.auto=" + (updateAuto ? 1 : 0) + "\n";
+            + "update.auto=" + (updateAuto ? 1 : 0) + "\n"
+            + "mqtt.host=" + line(mqttHost) + "\n"
+            + "mqtt.port=" + (mqttPort >= 1 && mqttPort <= 65535 ? mqttPort : 1883) + "\n"
+            + "mqtt.user=" + line(mqttUser) + "\n"
+            + "mqtt.pass=" + line(mqttPass) + "\n"
+            + "mqtt.tls=" + (mqttTls ? 1 : 0) + "\n";
+    }
+
+    /** One line only: a newline in a value would start a new key=value line. */
+    private static String line(String s) {
+        return s == null ? "" : s.replace("\n", "").replace("\r", "");
     }
 
     private static String join(Set<String> s) {

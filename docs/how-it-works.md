@@ -28,6 +28,16 @@ Everything useful needs the `shell` user, which can read input devices, create v
 - **Originals journal**: before a feature first changes a system value (DNS, animation, appops, `device_config`, screensaver/sleep, HDMI-CEC, disabled packages), the original is recorded in `/data/local/tmp/stickman/originals` (`core/Originals.java`). "Restore defaults" replays it.
 - **Boot**: `BootReceiver` (boot completed + package replaced) plus a persisted `BootJob` re-run the idempotent ensure script (`core/EnsureScript.java`) that installs and starts the daemons.
 
+## MQTT (button actions)
+
+Any button gesture can publish a message to an MQTT broker (for example Home Assistant):
+
+- The rule is `act mqtt <topic> <payload>` in remap.conf, built by the button editor's **Send MQTT message…** row (topic and payload are one line, no spaces in the topic, at most 249 UTF-8 bytes together: remapd keeps an action in a 256-byte buffer). remapd spools it to stickd as `mqtt <topic> <payload>` like every other `act` rule; the native side has no MQTT code and needs none.
+- `daemon/MqttLink.java` keeps one open MQTT 3.1.1 connection (plain TCP, or TLS) to the broker in `stickd.conf` (`mqtt.host`, `mqtt.port`, `mqtt.user`, `mqtt.pass`, `mqtt.tls`; an empty host turns it off) and writes each press as a QoS 0 PUBLISH straight to it, so a press never waits for a handshake. `core/Mqtt.java` holds the packet codec, the action text and the validation: plain Java, host-tested, no library (the app has no dependencies).
+- A press made while the broker is out of reach waits at most 10 s in stickd and is then dropped: an old press is not a command. The worker reconnects with growing backoff when the connection drops (including the Fire TV bridge cutting the shell user's sockets whenever the app runs a command), reconnects as soon as `stickd.conf` changes (ensure → reload), and pings the broker while idle; a ping that is not answered drops the connection.
+- Settings → MQTT edits the broker, shows its state, and has **Send test message** (spool action `mqtt_test`, which publishes to `stickman/test`).
+- stickd reports `STATUS mqtt state=off|connecting|connected|error broker=host:port [test=sent] [msg=why]`; the Settings → MQTT card reads the latest line and the Status page keeps the lines in its log list.
+
 ## Apps (installing and updating other apps)
 
 GitHub edition only. Stickman's shell can run `pm install`, so an app can be installed, updated and removed without the "install unknown apps" prompt.
@@ -48,6 +58,7 @@ GitHub edition only. Stickman's shell can run `pm install`, so an app can be ins
 | Bridge | `src/com/clean/stickman/{Bridge,BridgeService,BridgeWorker,MiniTcp,TunReader,AdbClient,AdbKey}.java` |
 | Pure logic (host-tested) | `src/com/clean/stickman/core/` (remap model, presets, catalogues, kill policy, sleep timer, DNS guard, parsers) |
 | Daemon | `src/com/clean/stickman/daemon/` |
+| MQTT | `src/com/clean/stickman/core/Mqtt.java`, `src/com/clean/stickman/daemon/MqttLink.java` |
 | UI | `MainActivity`, `RemotePage`, `RemoteView`, `ButtonEditor`, `SpeedPage`, `SleepPage`, `TasksPage`, `AppsPage` (+ `AppStore`), `PrivacyPage`, `DebloatPage`, `ShortcutsPage`, `StatusPage`, `SettingsPage` |
 | App catalogue | `catalog/sources.json`, `catalog/resolve.py`, `catalog/catalog-workflow.yml` (output on the `catalog` branch) |
 | Input daemon | `native/remapd.c`, `native/layers.c` |
