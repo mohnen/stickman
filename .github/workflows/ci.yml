@@ -5,7 +5,7 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Read-only: this workflow only builds and tests. It never pushes or publishes anything.
+# Read-only: this workflow only builds and tests and keeps the APKs as run artifacts. Nothing is committed.
 permissions:
   contents: read
 
@@ -80,3 +80,15 @@ jobs:
 
       - name: Built APKs
         run: ls -lh stickman.apk stickman-appstore.apk
+
+      # Downloadable from the run's summary page (Artifacts). Signed with the throwaway key build.sh generated
+      # in this run, so it installs over a build from the same run set or after uninstalling another Stickman.
+      - name: Upload APKs
+        uses: actions/upload-artifact@v7
+        with:
+          name: stickman-apks
+          path: |
+            stickman.apk
+            stickman-appstore.apk
+          if-no-files-found: error
+          retention-days: 14
