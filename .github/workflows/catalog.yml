@@ -1,8 +1,3 @@
-# NOT ACTIVE YET. GitHub only accepts a workflow file from a token with the "workflow" scope, which the release
-# token does not have. To switch the scheduled catalogue refresh on: `gh auth refresh -h github.com -s workflow`,
-# then `git mv catalog/catalog-workflow.yml .github/workflows/catalog.yml` and push. Until then the catalog branch is
-# refreshed by hand: python3 catalog/resolve.py, then publish catalog.json + icons/ as the catalog branch.
-#
 # Keeps Stickman's app catalogue current.
 #
 # catalog/sources.json (on main, edited by people) says where each hand-picked app is released and pins its package
