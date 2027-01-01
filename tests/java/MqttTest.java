@@ -75,6 +75,27 @@ public class MqttTest {
             0xC3, 0xA9), Mqtt.publish("a/b", "é", false), "payload in UTF-8");
     }
 
+    public void testPublishQos1Packet() {
+        bytes(b(0x32, 0x09,
+            0x00, 0x03, 'a', '/', 'b',
+            0x12, 0x34,
+            'h', 'i'), Mqtt.publish("a/b", "hi", false, 1, 0x1234, false), "PUBLISH QoS 1 with packet id");
+        bytes(b(0x3A, 0x09,
+            0x00, 0x03, 'a', '/', 'b',
+            0x12, 0x34,
+            'h', 'i'), Mqtt.publish("a/b", "hi", false, 1, 0x1234, true), "retransmission (DUP)");
+        bytes(b(0x33, 0x09,
+            0x00, 0x03, 'a', '/', 'b',
+            0x00, 0x01,
+            'h', 'i'), Mqtt.publish("a/b", "hi", true, 1, 1, false), "QoS 1 retained, packet id 1");
+        boolean threw = false;
+        try { Mqtt.publish("a/b", "hi", false, 2, 1, false); } catch (IllegalArgumentException e) { threw = true; }
+        T.yes(threw, "QoS 2 refused");
+        threw = false;
+        try { Mqtt.publish("a/b", "hi", false, 1, 0, false); } catch (IllegalArgumentException e) { threw = true; }
+        T.yes(threw, "packet id 0 refused");
+    }
+
     public void testPingAndDisconnect() {
         bytes(b(0xC0, 0x00), Mqtt.PINGREQ_BYTES, "PINGREQ");
         bytes(b(0xE0, 0x00), Mqtt.DISCONNECT_BYTES, "DISCONNECT");
@@ -101,6 +122,9 @@ public class MqttTest {
         T.eq(0, a.connAckCode(), "accepted");
         T.eq(4, Mqtt.Packet.read(new ByteArrayInputStream(b(0x20, 0x02, 0x00, 0x04))).connAckCode(), "bad credentials code");
         T.eq(-1, Mqtt.Packet.read(new ByteArrayInputStream(b(0xD0, 0x00))).connAckCode(), "not a CONNACK");
+        T.eq(0x1234, Mqtt.Packet.read(new ByteArrayInputStream(b(0x40, 0x02, 0x12, 0x34))).packetId(), "PUBACK packet id");
+        T.eq(-1, Mqtt.Packet.read(new ByteArrayInputStream(b(0xD0, 0x00))).packetId(), "no packet id on PINGRESP");
+        T.eq(-1, Mqtt.Packet.read(new ByteArrayInputStream(b(0x40, 0x01, 0x12))).packetId(), "short PUBACK");
         T.yes(Mqtt.Packet.read(new ByteArrayInputStream(b(0xD0, 0x00))).type == Mqtt.PINGRESP, "PINGRESP");
         T.yes(Mqtt.Packet.read(new ByteArrayInputStream(new byte[0])) == null, "clean end of stream");
     }
