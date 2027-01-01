@@ -81,8 +81,8 @@ jobs:
       - name: Built APKs
         run: ls -lh stickman.apk stickman-appstore.apk
 
-      # Downloadable from the run's summary page (Artifacts). Signed with the throwaway key build.sh generated
-      # in this run, so it installs over a build from the same run set or after uninstalling another Stickman.
+      # Downloadable from the run's summary page (Artifacts). Signed with the throwaway key build.sh generates in
+      # each run: uninstall any other Stickman build first (Android refuses an update signed by another key).
       - name: Upload APKs
         uses: actions/upload-artifact@v7
         with:
